@@ -51,6 +51,7 @@ function createWindow() {
   }
 }
 
+app.whenReady().then(createWindow);
 // CI proof: launch the packaged app, let it load the live site, report, exit.
 if (SELFTEST) {
   app.disableHardwareAcceleration();
@@ -81,5 +82,5 @@ if (SELFTEST) {
   });
 }
 
-app.whenReady().then(createWindow);
+
 app.on('window-all-closed', () => app.quit());
