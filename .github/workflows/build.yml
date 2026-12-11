@@ -1,0 +1,101 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: windows-2022 nsis
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: install deps
+        run: npm ci
+      - name: build nsis installer
+        run: npx electron-builder --win nsis --publish never
+      - name: show artifact
+        shell: pwsh
+        run: Get-ChildItem release | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: majlis-windows-nsis
+          path: release/*.exe
+          if-no-files-found: error
+      - name: prove install, launch, uninstaller
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem release -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw 'no installer built' }
+          Write-Host "installer: $($exe.Name) $($exe.Length) bytes sha256=$((Get-FileHash $exe.FullName -Algorithm SHA256).Hash)"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '/S' -Wait -PassThru
+          Write-Host "installer exit code: $($p.ExitCode)"
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Majlis'
+          if (-not (Test-Path (Join-Path $dir 'Majlis.exe'))) { throw "app not installed in $dir" }
+          Write-Host "installed: $(Get-ChildItem $dir | Measure-Object | Select-Object -ExpandProperty Count) files in $dir"
+          $un = Get-ChildItem $dir -Filter 'Uninstall*.exe' | Select-Object -First 1
+          if (-not $un) { throw "no uninstaller left in $dir" }
+          Write-Host "uninstaller present: $($un.Name) $($un.Length) bytes"
+          $out = Join-Path $env:TEMP 'majlis-selftest.txt'
+          Remove-Item $out -ErrorAction SilentlyContinue
+          $app = Start-Process -FilePath (Join-Path $dir 'Majlis.exe') -ArgumentList '--selftest' -PassThru
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'app never exited the selftest' }
+          Start-Sleep -Seconds 2
+          Write-Host "app exit code: $($app.ExitCode)"
+          if (Test-Path $out) { Write-Host "selftest: $(Get-Content $out -Raw)" } else { Write-Host 'selftest: no report file' }
+          if ($app.ExitCode -ne 0) { throw 'packaged app failed its selftest' }
+          $u = Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait -PassThru
+          Start-Sleep -Seconds 5
+          if (Test-Path (Join-Path $dir 'Majlis.exe')) { throw 'uninstall did not remove the app' }
+          Write-Host "uninstall exit code: $($u.ExitCode); app gone: $(-not (Test-Path (Join-Path $dir 'Majlis.exe')))"
+
+  macos:
+    name: macos-14 dmg
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: install deps
+        run: npm ci
+      - name: build dmg
+        run: npx electron-builder --mac dmg --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: show artifact
+        run: ls -l release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: majlis-macos-dmg
+          path: release/*.dmg
+          if-no-files-found: error
+      - name: prove mount, install, launch
+        run: |
+          set -euo pipefail
+          dmg=$(ls release/*.dmg | head -1)
+          echo "dmg: $dmg $(stat -f%z "$dmg") bytes sha256=$(shasum -a 256 "$dmg" | cut -d' ' -f1)"
+          mnt=$(mktemp -d)
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt"
+          ls -l "$mnt"
+          test -d "$mnt/Majlis.app" || { echo "no Majlis.app inside the dmg"; exit 1; }
+          cp -R "$mnt/Majlis.app" /Applications/
+          hdiutil detach "$mnt"
+          test -x /Applications/Majlis.app/Contents/MacOS/Majlis || { echo "app binary not installed"; exit 1; }
+          echo "installed: /Applications/Majlis.app"
+          out="$TMPDIR/majlis-selftest.txt"
+          rm -f "$out"
+          set +e
+          /Applications/Majlis.app/Contents/MacOS/Majlis --selftest
+          code=$?
+          set -e
+          echo "app exit code: $code"
+          cat "$out" 2>/dev/null || echo "no selftest report file"
+          if [ "$code" -ne 0 ]; then echo "packaged app failed its selftest"; exit 1; fi
+          rm -rf /Applications/Majlis.app
+          test ! -d /Applications/Majlis.app && echo "removed from /Applications"
