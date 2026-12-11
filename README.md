@@ -2,7 +2,7 @@
 
 Majlis is a rooms app for students: ask to join a room, the owner accepts, you are in.
 
-This repository holds the desktop builds. The app itself is web-first at https://majlisrooms.pages.dev and the Android build is at https://majlisrooms.pages.dev/download/majlis-1.0.1.apk.
+This repository holds the desktop builds. The app itself is web-first at https://majlisrooms.pages.dev and the Android build is at https://majlisrooms.pages.dev/download/majlis-1.0.0.apk.
 
 ## Downloads
 
