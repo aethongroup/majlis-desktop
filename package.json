@@ -52,8 +52,7 @@
       ],
       "category": "public.app-category.education",
       "icon": "icon.png"
-    },
-    "compression": "store"
+    }
   },
   "homepage": "https://majlisrooms.pages.dev",
   "repository": {
