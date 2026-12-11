@@ -49,10 +49,22 @@ jobs:
           Write-Host "app exit code: $($app.ExitCode)"
           if (Test-Path $out) { Write-Host "selftest: $(Get-Content $out -Raw)" } else { Write-Host 'selftest: no report file' }
           if ($app.ExitCode -ne 0) { throw 'packaged app failed its selftest' }
+          $shot = Join-Path $env:GITHUB_WORKSPACE 'majlis-dark-windows.png'
+          Remove-Item $shot -ErrorAction SilentlyContinue
+          $s = Start-Process -FilePath (Join-Path $dir 'Majlis.exe') -ArgumentList '--shot','--theme=dark',"--shot-out=$shot" -PassThru
+          if (-not $s.WaitForExit(120000)) { $s.Kill(); throw 'dark screenshot timed out' }
+          if (-not (Test-Path $shot)) { throw 'no dark screenshot was written' }
+          Write-Host "dark screenshot: $((Get-Item $shot).Length) bytes at $shot"
           $u = Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait -PassThru
           Start-Sleep -Seconds 5
           if (Test-Path (Join-Path $dir 'Majlis.exe')) { throw 'uninstall did not remove the app' }
           Write-Host "uninstall exit code: $($u.ExitCode); app gone: $(-not (Test-Path (Join-Path $dir 'Majlis.exe')))"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: majlis-dark-windows
+          path: majlis-dark-windows.png
+          if-no-files-found: error
 
   macos:
     name: macos-15-intel dmg

@@ -40,12 +40,36 @@ function createWindow() {
   });
 
   if (SHOT) {
+    const theme = (process.argv.find((a) => a.startsWith('--theme=')) || '').split('=')[1];
+    const outArg = process.argv.find((a) => a.startsWith('--shot-out='));
+    const outFile = outArg ? outArg.split('=')[1] : path.join(os.tmpdir(), 'desktop-shot.png');
     win.webContents.on('did-finish-load', () => {
       setTimeout(async () => {
-        const img = await win.webContents.capturePage();
-        fs.writeFileSync('/tmp/desktop-shot.png', img.toPNG());
-        console.log('shot written');
-        app.quit();
+        try {
+          if (theme) {
+            // drive the app's own theme control, so the frame shows the real thing
+            const applied = await win.webContents.executeJavaScript(`(function () {
+              var want = ${JSON.stringify(theme)};
+              var root = document.documentElement;
+              if (root.getAttribute('data-theme') === want) return want;
+              var seg = document.querySelector('[data-action="set-theme"][data-theme="' + want + '"]');
+              if (seg) { seg.click(); }
+              else {
+                var t = document.querySelector('[data-action="toggle-theme"]');
+                if (t) t.click();
+              }
+              return root.getAttribute('data-theme');
+            })()`);
+            console.log('theme after click: ' + applied);
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+          const img = await win.webContents.capturePage();
+          fs.writeFileSync(outFile, img.toPNG());
+          console.log('shot written ' + outFile);
+        } catch (e) {
+          console.log('shot failed ' + (e && e.message));
+        }
+        app.exit(0);
       }, 3500);
     });
   }
