@@ -55,8 +55,8 @@ jobs:
           Write-Host "uninstall exit code: $($u.ExitCode); app gone: $(-not (Test-Path (Join-Path $dir 'Majlis.exe')))"
 
   macos:
-    name: macos-14 dmg
-    runs-on: macos-14
+    name: macos-13 dmg
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
