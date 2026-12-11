@@ -16,3 +16,23 @@ Both are the same app wrapped for the desktop: it opens the live Majlis and work
 ## What has been run
 
 The Linux build was launched here and rendered the live app. The Windows build is packaged but has not been run on Windows. The Android build has not been run on a phone.
+## Desktop builds
+
+GitHub Actions builds every installer from this repo; nothing is built on a laptop.
+
+- `windows-2022` produces the NSIS installer.
+- `macos-15-intel` produces the dmg (Intel, x64, not universal).
+- The Linux deb and AppImage are built locally and uploaded by hand.
+
+Each job proves the artifact instead of trusting the build: it installs, launches the
+installed binary with `--selftest`, which loads the live site and checks the app actually
+rendered rather than the offline fallback, then uninstalls and checks the app is gone.
+
+Runner notes, learned the hard way:
+
+- `macos-14` is arm64 on this account and is refused instantly: "The configuration
+  'macos-14-arm64-us-default' is not supported". Plain `macos-15` is arm64 too.
+- `macos-13` never picks up a runner. It queues silently for as long as you let it, and a
+  job that will never run looks exactly like a job waiting its turn. If an image has not
+  started in about ten minutes, move to the next one instead of waiting.
+- The app icon must be at least 512x512 or the mac build fails outright.
