@@ -155,11 +155,13 @@ jobs:
           xvfb-run -a -s "-screen 0 1400x1000x24" /opt/Majlis/majlis --no-sandbox --selftest
           cat /tmp/majlis-selftest.json
       - name: photograph the installed window
+        # A picture is worth having and is not the proof: the install and the installed app's own
+        # selftest are. This step has already failed twice for its own tooling (127 for the X11
+        # tools, then PIL), and neither failure said anything about the package.
+        continue-on-error: true
         run: |
           set -e
-          # The runner image does not carry these: the step died with 127 on the first run, after
-          # the install and the selftest had already passed.
-          sudo apt-get install -y xvfb x11-apps x11-utils xdotool
+          sudo apt-get install -y xvfb x11-apps x11-utils xdotool python3-pil
           Xvfb :99 -screen 0 1400x1000x24 &
           sleep 2
           DISPLAY=:99 /opt/Majlis/majlis --no-sandbox &
