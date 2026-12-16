@@ -157,6 +157,9 @@ jobs:
       - name: photograph the installed window
         run: |
           set -e
+          # The runner image does not carry these: the step died with 127 on the first run, after
+          # the install and the selftest had already passed.
+          sudo apt-get install -y xvfb x11-apps x11-utils xdotool
           Xvfb :99 -screen 0 1400x1000x24 &
           sleep 2
           DISPLAY=:99 /opt/Majlis/majlis --no-sandbox &
