@@ -1,23 +1,25 @@
 {
   "name": "majlis",
   "productName": "Majlis",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Majlis - rooms for students",
   "main": "main.js",
-  "author": "Majlis",
+  "author": "DATUM",
   "license": "MIT",
+  "homepage": "https://majlis-rooms-live.aethongroup.workers.dev",
   "devDependencies": {
-    "@electron/packager": "^20.3.1",
     "electron": "^33.4.11",
     "electron-builder": "^25.1.8"
   },
   "build": {
     "appId": "app.majlis.desktop",
     "productName": "Majlis",
-    "copyright": "Majlis",
+    "copyright": "DATUM",
     "files": [
       "main.js",
+      "preload.js",
       "offline.html",
+      "splash.html",
       "icon.png"
     ],
     "directories": {
@@ -30,7 +32,11 @@
       ],
       "category": "Education",
       "icon": "icon.png",
-      "maintainer": "Majlis <hello@majlis.app>"
+      "maintainer": "DATUM <hello@datumhq.pages.dev>",
+      "executableName": "majlis"
+    },
+    "deb": {
+      "afterInstall": "deb-after-install.sh"
     },
     "win": {
       "target": [
@@ -53,10 +59,5 @@
       "category": "public.app-category.education",
       "icon": "icon.png"
     }
-  },
-  "homepage": "https://majlisrooms.pages.dev",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/aethongroup/majlis.git"
   }
 }

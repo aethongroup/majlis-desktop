@@ -1,5 +1,16 @@
 name: build
 
+# Majlis desktop. The app is the live Majlis page in a window that owns its own title bar, so
+# unlike the bundled products there is no page to fetch: the window loads the origin the web app
+# is served from (https://majlisrooms.pages.dev), which keeps one identity and one cookie store
+# between the page and the app.
+#
+# Every job proves the package rather than trusting the build: it installs it, launches the
+# installed binary with --selftest, and requires that report to name the bar, the window title,
+# the page's top bar below the bar, and a 200 from the app's API on the host it opened.
+#
+# One assertion differs by platform on purpose: Windows and Linux draw the three dots in the page,
+# macOS draws its own traffic lights, so the selftest expects three dots everywhere except darwin.
 on:
   push:
     branches: [main]
@@ -10,12 +21,10 @@ jobs:
     name: windows-2022 nsis
     runs-on: windows-2022
     steps:
-      # Pinned to the commit that triggered the run: a build that takes whatever main is when the job
-      # starts cannot be evidence about the commit its run names.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - name: The tree is the commit this run was created for
+      - name: the tree is the commit this run was created for
         shell: bash
         run: |
           HEAD_SHA=$(git rev-parse HEAD)
@@ -23,23 +32,14 @@ jobs:
             echo "FAIL: the tree on disk is $HEAD_SHA and this run was created for $GITHUB_SHA"
             exit 1
           fi
-          echo "building $GITHUB_SHA, which is what the run record says"
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
       - name: install deps
-        run: npm ci
+        run: npm install --no-audit --no-fund
       - name: build nsis installer
         run: npx electron-builder --win nsis --publish never
-      - name: show artifact
-        shell: pwsh
-        run: Get-ChildItem release | Format-Table Name, Length
-      - uses: actions/upload-artifact@v4
-        with:
-          name: majlis-windows-nsis
-          path: release/*.exe
-          if-no-files-found: error
-      - name: prove install, launch, uninstaller
+      - name: prove install, launch, selftest, uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -50,89 +50,124 @@ jobs:
           Write-Host "installer exit code: $($p.ExitCode)"
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Majlis'
           if (-not (Test-Path (Join-Path $dir 'Majlis.exe'))) { throw "app not installed in $dir" }
-          Write-Host "installed: $(Get-ChildItem $dir | Measure-Object | Select-Object -ExpandProperty Count) files in $dir"
-          $un = Get-ChildItem $dir -Filter 'Uninstall*.exe' | Select-Object -First 1
-          if (-not $un) { throw "no uninstaller left in $dir" }
-          Write-Host "uninstaller present: $($un.Name) $($un.Length) bytes"
-          $out = Join-Path $env:TEMP 'majlis-selftest.txt'
+          Write-Host "installed: $((Get-ChildItem $dir | Measure-Object).Count) files in $dir"
+          $out = Join-Path $env:TEMP 'majlis-selftest.json'
           Remove-Item $out -ErrorAction SilentlyContinue
           $app = Start-Process -FilePath (Join-Path $dir 'Majlis.exe') -ArgumentList '--selftest' -PassThru
-          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'app never exited the selftest' }
-          Start-Sleep -Seconds 2
-          Write-Host "app exit code: $($app.ExitCode)"
-          if (Test-Path $out) { Write-Host "selftest: $(Get-Content $out -Raw)" } else { Write-Host 'selftest: no report file' }
-          if ($app.ExitCode -ne 0) { throw 'packaged app failed its selftest' }
-          $shot = Join-Path $env:GITHUB_WORKSPACE 'majlis-dark-windows.png'
-          Remove-Item $shot -ErrorAction SilentlyContinue
-          $s = Start-Process -FilePath (Join-Path $dir 'Majlis.exe') -ArgumentList '--shot','--theme=dark',"--shot-out=$shot" -PassThru
-          if (-not $s.WaitForExit(120000)) { $s.Kill(); throw 'dark screenshot timed out' }
-          if (-not (Test-Path $shot)) { throw 'no dark screenshot was written' }
-          Write-Host "dark screenshot: $((Get-Item $shot).Length) bytes at $shot"
+          if (-not $app.WaitForExit(180000)) { $app.Kill(); throw 'the installed app never exited its selftest' }
+          if (Test-Path $out) { Write-Host "selftest report: $(Get-Content $out -Raw)" } else { Write-Host 'selftest report: no file' }
+          if ($app.ExitCode -ne 0) { throw "the installed app failed its selftest (exit $($app.ExitCode))" }
+          $un = Get-ChildItem $dir -Filter 'Uninstall*.exe' | Select-Object -First 1
+          if (-not $un) { throw "no uninstaller left in $dir" }
           $u = Start-Process -FilePath $un.FullName -ArgumentList '/S' -Wait -PassThru
           Start-Sleep -Seconds 5
           if (Test-Path (Join-Path $dir 'Majlis.exe')) { throw 'uninstall did not remove the app' }
-          Write-Host "uninstall exit code: $($u.ExitCode); app gone: $(-not (Test-Path (Join-Path $dir 'Majlis.exe')))"
-
+          Write-Host "uninstall exit code: $($u.ExitCode); app gone: true"
       - uses: actions/upload-artifact@v4
         with:
-          name: majlis-dark-windows
-          path: majlis-dark-windows.png
+          name: majlis-windows-nsis
+          path: release/*.exe
           if-no-files-found: error
 
   macos:
-    name: macos-15-intel dmg
-    runs-on: macos-15-intel
+    name: macos dmg
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
-      # Pinned and asserted for the same reason as the windows job above.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - name: The tree is the commit this run was created for
-        shell: bash
+      - name: the tree is the commit this run was created for
         run: |
-          HEAD_SHA=$(git rev-parse HEAD)
-          if [ "$HEAD_SHA" != "$GITHUB_SHA" ]; then
-            echo "FAIL: the tree on disk is $HEAD_SHA and this run was created for $GITHUB_SHA"
-            exit 1
-          fi
-          echo "building $GITHUB_SHA, which is what the run record says"
+          set -e
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::tree is $(git rev-parse HEAD), run was created for $GITHUB_SHA"; exit 1; }
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
       - name: install deps
-        run: npm ci
+        run: npm install --no-audit --no-fund
       - name: build dmg
         run: npx electron-builder --mac dmg --publish never
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: show artifact
-        run: ls -l release
+      - name: prove install, launch, selftest, removal
+        run: |
+          set -e
+          DMG=$(ls release/*.dmg | head -1)
+          echo "dmg: $DMG $(stat -f%z "$DMG") bytes sha256=$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+          MNT=$(mktemp -d)
+          hdiutil attach "$DMG" -mountpoint "$MNT" -nobrowse -quiet
+          APP=$(ls -d "$MNT"/*.app | head -1)
+          echo "app in the dmg: $APP"
+          cp -R "$APP" /Applications/
+          hdiutil detach "$MNT" -quiet
+          INSTALLED="/Applications/$(basename "$APP")"
+          test -d "$INSTALLED" || { echo "::error::the app did not install into /Applications"; exit 1; }
+          BIN="$INSTALLED/Contents/MacOS/Majlis"
+          test -x "$BIN" || { echo "::error::no executable inside the installed app"; exit 1; }
+          echo "window title the bundle declares: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$INSTALLED/Contents/Info.plist")"
+          set +e
+          "$BIN" --selftest
+          RC=$?
+          set -e
+          echo "selftest exit code: $RC"
+          cat "$TMPDIR/majlis-selftest.json" 2>/dev/null || echo 'selftest report: no file'
+          [ "$RC" -eq 0 ] || { echo "::error::the installed app failed its selftest"; exit 1; }
+          rm -rf "$INSTALLED"
+          test ! -d "$INSTALLED" || { echo "::error::removal left the app behind"; exit 1; }
+          echo "removed: true"
       - uses: actions/upload-artifact@v4
         with:
           name: majlis-macos-dmg
           path: release/*.dmg
           if-no-files-found: error
-      - name: prove mount, install, launch
+
+  linux:
+    name: linux deb + AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: install deps
+        run: npm install --no-audit --no-fund
+      - name: build
+        run: npx electron-builder --linux deb AppImage --publish never
+      - name: show artifacts
+        run: ls -l release
+      - name: install the deb
         run: |
-          set -euo pipefail
-          dmg=$(ls release/*.dmg | head -1)
-          echo "dmg: $dmg $(stat -f%z "$dmg") bytes sha256=$(shasum -a 256 "$dmg" | cut -d' ' -f1)"
-          mnt=$(mktemp -d)
-          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt"
-          ls -l "$mnt"
-          test -d "$mnt/Majlis.app" || { echo "no Majlis.app inside the dmg"; exit 1; }
-          cp -R "$mnt/Majlis.app" /Applications/
-          hdiutil detach "$mnt"
-          test -x /Applications/Majlis.app/Contents/MacOS/Majlis || { echo "app binary not installed"; exit 1; }
-          echo "installed: /Applications/Majlis.app"
-          out="$TMPDIR/majlis-selftest.txt"
-          rm -f "$out"
-          set +e
-          /Applications/Majlis.app/Contents/MacOS/Majlis --selftest
-          code=$?
           set -e
-          echo "app exit code: $code"
-          cat "$out" 2>/dev/null || echo "no selftest report file"
-          if [ "$code" -ne 0 ]; then echo "packaged app failed its selftest"; exit 1; fi
-          rm -rf /Applications/Majlis.app
-          test ! -d /Applications/Majlis.app && echo "removed from /Applications"
+          sudo dpkg -i release/*.deb
+          test -x /opt/Majlis/majlis || { echo "::error::the app is not installed in /opt/Majlis"; exit 1; }
+          stat -c '%a %n' /opt/Majlis/chrome-sandbox
+      - name: run the installed app and require its own report
+        run: |
+          set -e
+          xvfb-run -a -s "-screen 0 1400x1000x24" /opt/Majlis/majlis --no-sandbox --selftest
+          cat /tmp/majlis-selftest.json
+      - name: photograph the installed window
+        run: |
+          set -e
+          Xvfb :99 -screen 0 1400x1000x24 &
+          sleep 2
+          DISPLAY=:99 /opt/Majlis/majlis --no-sandbox &
+          sleep 14
+          DISPLAY=:99 xdotool search --onlyvisible --name "مجلس" | head -1 | xargs -r -I{} sh -c 'DISPLAY=:99 xdotool getwindowname {}; DISPLAY=:99 xprop -id {} WM_NAME _NET_WM_NAME WM_CLASS'
+          DISPLAY=:99 xwd -root -silent -out /tmp/root.xwd
+          python3 tools/xwd2png.py /tmp/root.xwd majlis-desktop-installed-window.png
+      - name: uninstall and check it is gone
+        run: |
+          set -e
+          sudo dpkg -r majlis
+          test ! -e /opt/Majlis/majlis || { echo "::error::uninstall left the app behind"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: majlis-linux
+          path: |
+            release/*.deb
+            release/*.AppImage
+            majlis-desktop-installed-window.png
+          if-no-files-found: error

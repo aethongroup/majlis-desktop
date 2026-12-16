@@ -1,38 +1,51 @@
 # Majlis desktop
 
-Majlis is a rooms app for students: ask to join a room, the owner accepts, you are in.
+The live Majlis page in a window that owns its own title bar. Linux deb + AppImage build here;
+the Windows NSIS installer builds on the windows-2022 job in `.github/workflows/build.yml`.
 
-This repository holds the desktop builds. The app itself is web-first at https://majlisrooms.pages.dev and the Android build is at https://majlisrooms.pages.dev/download/majlis-1.0.0.apk.
+## Why this one loads the live page instead of bundling it
 
-## Downloads
+Every other DATUM desktop build fetches the live page and runs it from `file://`. Majlis cannot:
+its page calls `/api/...` on its own origin and its identity is a cookie on that origin. Bundled,
+it would be a different origin with no cookie, so every request would fail or arrive as a
+stranger - the same defect class as the Android shell that created a room over its own HTTP
+client and then navigated. The window therefore loads `HOME` (`main.js`), which is one identity
+and one cookie store shared with the web app.
 
-Grab the file for your system from the latest release:
+`HOME` is https://majlisrooms.pages.dev - the link a person is given. Since 16 Dec that host serves
+the same build as the worker (stamp d703cbe75170) through functions/api/[[path]].js, so the web
+link and the desktop app are one place for a person's rooms. It was pointed at the worker host
+while pages.dev was eleven days stale; that is no longer the case.
 
-- Linux x64: `majlis-linux-x64.tar.gz` (unpack, run `Majlis`)
-- Windows x64: `majlis-windows-x64.zip` (unpack, run `Majlis.exe`)
+## What is in the box
 
-Both are the same app wrapped for the desktop: it opens the live Majlis and works offline-aware with a page that says it needs the internet.
+- `main.js` - window, opening screen, offline page, `--selftest`, `--shot`, `--delete-code`
+- `preload.js` - the window bar: three dots at the left (red close, yellow minimize, green
+  maximize, colours only), the product name with "by DATUM" under it on the other side, drag
+  region, and the 30px offset that keeps the page's own sticky top bar out from under it
+- `splash.html` - the opening screen, the product's own icon on the product's background
+- `offline.html` - 98 languages, retry loads `HOME`
+- `deb-after-install.sh` - sets chrome-sandbox to 4755 (AETHON-AFTER-INSTALL-V1)
+- `tools/xwd2png.py` - turns an X11 dump into a PNG for the Linux job's picture
 
-## What has been run
+## Proofs run here (2026-12-16)
 
-The Linux build was launched here and rendered the live app. The Windows build is packaged but has not been run on Windows. The Android build has not been run on a phone.
-## Desktop builds
+- `majlis_1.1.0_amd64.deb` 106,160,230 bytes (built against pages.dev); `Majlis-1.1.0.AppImage`
+  108,126,007 bytes (built against the worker host, before the switch).
+- The deb extracted with `dpkg-deb -x`, and the installed binary `/opt/Majlis/majlis --selftest`
+  reported: bar 30px fixed at top 0, three dots `rgb(255,95,87) / rgb(254,188,46) / rgb(40,200,64)`,
+  title `مجلس`, credit `by DATUM`, page top bar at y=30 (nothing under the bar), `/api/home` 200,
+  window title `مجلس — by DATUM`, window 1280x820 on a 1400x1000 display, url
+  https://majlisrooms.pages.dev/.
+- The same selftest through the Pages proxy: `/api/home` 200, and five API samples each way
+  (pages.dev 0.486-0.601 s, worker 0.474-0.574 s) - the proxy adds nothing measurable.
+- `xprop` on the running installed app: `WM_NAME` and `_NET_WM_NAME` = `مجلس — by DATUM`,
+  `WM_CLASS` = `majlis`, `Majlis`.
+- Screenshots: `majlis-desktop-installed-window.png` (the installed app on screen),
+  `majlis-desktop-room.png` (a room with a message, made and deleted by the app itself),
+  `majlis-desktop-home.png`.
 
-GitHub Actions builds every installer from this repo; nothing is built on a laptop.
+## Not run here
 
-- `windows-2022` produces the NSIS installer.
-- `macos-15-intel` produces the dmg (Intel, x64, not universal).
-- The Linux deb and AppImage are built locally and uploaded by hand.
-
-Each job proves the artifact instead of trusting the build: it installs, launches the
-installed binary with `--selftest`, which loads the live site and checks the app actually
-rendered rather than the offline fallback, then uninstalls and checks the app is gone.
-
-Runner notes, learned the hard way:
-
-- `macos-14` is arm64 on this account and is refused instantly: "The configuration
-  'macos-14-arm64-us-default' is not supported". Plain `macos-15` is arm64 too.
-- `macos-13` never picks up a runner. It queues silently for as long as you let it, and a
-  job that will never run looks exactly like a job waiting its turn. If an image has not
-  started in about ten minutes, move to the next one instead of waiting.
-- The app icon must be at least 512x512 or the mac build fails outright.
+Windows and macOS. Neither runner exists in this box; the workflow above does both, and the
+Windows job installs, launches the installed binary with `--selftest`, and uninstalls.
