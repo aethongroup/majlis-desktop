@@ -315,6 +315,14 @@ jobs:
           cp art/majlis-linux/release/Majlis-${{ steps.v.outputs.version }}.AppImage .
           ls -l Majlis-* majlis_*
           sha256sum Majlis-Setup-* Majlis-*.dmg majlis_*_amd64.deb Majlis-*.AppImage > SHA256SUMS.txt
+          # A DIGEST BESIDE EACH FILE, NOT ONLY A LIST. Measured 2026-12-21: MAJLIS v1.1.1's four desktop
+          # files carried no sidecar naming them, so the fleet's digest check could not compare any of them
+          # and reported four unread rows out of 95 - a release nobody could prove. The other products write
+          # <file>.sha256 holding the bare hash, one line, and that is the shape read here.
+          for f in Majlis-Setup-* Majlis-*.dmg majlis_*_amd64.deb Majlis-*.AppImage; do
+            sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"
+            printf '%s  %s\n' "$(cat "$f.sha256")" "$f.sha256"
+          done
           cat SHA256SUMS.txt
       - name: the mac dmg still carries both slices
         # The build job proved this on the dmg it made; this proves it on the dmg that is about to be
@@ -339,7 +347,11 @@ jobs:
           \`\`\`
           EOF
           gh release create "v$V" --repo "$GITHUB_REPOSITORY" --title "Majlis $V" --notes-file body.md \
-            "Majlis-Setup-$V.exe" "Majlis-$V.dmg" "majlis_${V}_amd64.deb" "Majlis-$V.AppImage" "SHA256SUMS.txt"
+            "Majlis-Setup-$V.exe" "Majlis-Setup-$V.exe.sha256" \
+            "Majlis-$V.dmg" "Majlis-$V.dmg.sha256" \
+            "majlis_${V}_amd64.deb" "majlis_${V}_amd64.deb.sha256" \
+            "Majlis-$V.AppImage" "Majlis-$V.AppImage.sha256" \
+            "SHA256SUMS.txt"
           echo "published v$V"
       - name: read it back, because a release that was created is not a release that serves
         env:
@@ -354,4 +366,7 @@ jobs:
           jq -r '.assets[]|"  \(.name) \(.size)"' rel.json
           for want in "Majlis-Setup-$V.exe" "Majlis-$V.dmg" "majlis_${V}_amd64.deb" "Majlis-$V.AppImage"; do
             jq -e --arg n "$want" '[.assets[].name]|index($n) != null' rel.json >/dev/null || { echo "::error::v$V does not carry $want"; exit 1; }
+            # The digest beside the file is part of the release, not a convenience: without it the fleet's
+            # digest check has nothing to compare and the row cannot be proven.
+            jq -e --arg n "$want.sha256" '[.assets[].name]|index($n) != null' rel.json >/dev/null || { echo "::error::v$V carries $want with no $want.sha256 beside it, so its digest cannot be checked"; exit 1; }
           done
