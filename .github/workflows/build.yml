@@ -91,7 +91,25 @@ jobs:
       - name: install deps
         run: npm install --no-audit --no-fund
       - name: build dmg
-        run: npx electron-builder --mac dmg --publish never
+        # UNIVERSAL, because one artifact has to serve both rows the feed publishes: `mac` and `mac-intel`
+        # pointed at the same x64 dmg, so the arm64 row claimed a build that did not exist. A universal dmg
+        # carries both slices and both rows are true of it. macos-15-intel stays the runner: the arm64
+        # images are refused on this account, and electron-builder builds both slices and merges them.
+        run: npx electron-builder --mac dmg --universal --publish never
+      - name: the dmg carries both slices
+        run: |
+          set -e
+          DMG=$(ls release/*.dmg | head -1)
+          echo "dmg: $DMG"
+          MNT=$(mktemp -d)
+          hdiutil attach "$DMG" -mountpoint "$MNT" -nobrowse -quiet
+          APP=$(ls -d "$MNT"/*.app | head -1)
+          BIN="$APP/Contents/MacOS/$(basename "$APP" .app)"
+          lipo -archs "$BIN" | tee /tmp/archs.txt
+          hdiutil detach "$MNT" -quiet
+          grep -q arm64 /tmp/archs.txt || { echo "::error::the dmg has no arm64 slice, so the mac row is still claiming a build that does not exist"; exit 1; }
+          grep -q x86_64 /tmp/archs.txt || { echo "::error::the dmg has no x86_64 slice, so mac-intel would be lost"; exit 1; }
+          echo "PASS: one dmg, both slices"
       - name: prove install, launch, selftest, removal
         run: |
           set -e
@@ -149,6 +167,46 @@ jobs:
           sudo apt-get install -y ./release/majlis_*_amd64.deb
           test -x /opt/Majlis/majlis || { echo "::error::the app is not installed in /opt/Majlis"; exit 1; }
           stat -c '%a %n' /opt/Majlis/chrome-sandbox
+      - name: the SUID sandbox is the mode the app needs, and this proof can see it broken
+        # THE DEFECT THE SWEEP FOUND: the published 1.0.1 deb died on launch with
+        #   [FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not
+        #   configured correctly
+        # because electron-builder's generated after-install script tests user namespaces as root, where
+        # the test always passes, and so always writes 0755. deb-after-install.sh in this tree writes 4755
+        # unconditionally; this step proves the package carries it, and then puts the defect back on
+        # purpose and requires the same launch to fail - the same control Al-Hayat Room's proof uses. The
+        # step below launches with --no-sandbox, which is the flag that hides this, so it could never see it.
+        run: |
+          set -e
+          MODE=$(stat -c '%a' /opt/Majlis/chrome-sandbox)
+          echo "chrome-sandbox mode: $MODE"
+          [ "$MODE" = "4755" ] || { echo "::error::chrome-sandbox is $MODE, not 4755, so the app dies on launch with the SUID sandbox error"; exit 1; }
+          echo "PASS: chrome-sandbox is 4755"
+          sudo apt-get install -y xvfb >/dev/null
+          Xvfb :98 -screen 0 1400x1000x24 &
+          sleep 2
+          echo "planting the defect: chmod 0755"
+          sudo chmod 0755 /opt/Majlis/chrome-sandbox
+          set +e
+          DISPLAY=:98 timeout 25 /opt/Majlis/majlis > /tmp/broken.log 2>&1
+          RC=$?
+          set -e
+          sudo chmod 4755 /opt/Majlis/chrome-sandbox
+          echo "broken launch exit: $RC"
+          [ "$RC" -ne 0 ] || { echo "::error::the launch with chrome-sandbox at 0755 succeeded, so this proof cannot see the defect"; exit 1; }
+          grep -q "SUID sandbox helper" /tmp/broken.log || { echo "::error::the broken launch failed, but not with the SUID sandbox error:"; tail -5 /tmp/broken.log; exit 1; }
+          echo "PASS: with chrome-sandbox at 0755 the same launch fails with the SUID sandbox error"
+          DISPLAY=:98 /opt/Majlis/majlis > /tmp/fixed.log 2>&1 &
+          PID=$!
+          sleep 15
+          if kill -0 "$PID" 2>/dev/null; then
+            echo "PASS: with 4755 the app is still running 15s after launch"
+            kill "$PID" 2>/dev/null || true
+          else
+            echo "::error::the app exited within 15s even with the correct sandbox mode:"
+            tail -20 /tmp/fixed.log
+            exit 1
+          fi
       - name: run the installed app and require its own report
         run: |
           set -e
