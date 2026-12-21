@@ -173,9 +173,17 @@ jobs:
         #   configured correctly
         # because electron-builder's generated after-install script tests user namespaces as root, where
         # the test always passes, and so always writes 0755. deb-after-install.sh in this tree writes 4755
-        # unconditionally; this step proves the package carries it, and then puts the defect back on
-        # purpose and requires the same launch to fail - the same control Al-Hayat Room's proof uses. The
-        # step below launches with --no-sandbox, which is the flag that hides this, so it could never see it.
+        # unconditionally. The step below launches with --no-sandbox, which is the flag that hides this.
+        #
+        # MEASURED 2026-12-21 ON RUN 50854647724, and it changed this step: planting 0755 back was NOT
+        # enough to reproduce the defect on ubuntu-22.04, because that kernel still lets an unprivileged
+        # user create namespaces, so Electron takes the namespace sandbox and starts anyway (the planted
+        # launch ran until the timeout, then died on the runner's missing GPU, not on the sandbox). A
+        # planted defect that does not reproduce is a control that cannot see the thing it claims to see.
+        # So the condition is made, not assumed: unprivileged user namespaces are switched off for the
+        # planted launch, which is the state 24.04 is in by default and the state the room's runner was
+        # in when its frame check found this. If the kernel will not give up the switch, the branch says
+        # COULD-NOT-RUN rather than passing.
         run: |
           set -e
           MODE=$(stat -c '%a' /opt/Majlis/chrome-sandbox)
@@ -185,25 +193,41 @@ jobs:
           sudo apt-get install -y xvfb >/dev/null
           Xvfb :98 -screen 0 1400x1000x24 &
           sleep 2
-          echo "planting the defect: chmod 0755"
+
+          echo "planting the defect: chmod 0755, and no unprivileged user namespaces"
           sudo chmod 0755 /opt/Majlis/chrome-sandbox
+          CLONE=/proc/sys/kernel/unprivileged_userns_clone
+          HAVE_CLONE=no
+          if [ -e "$CLONE" ]; then
+            ORIG=$(cat "$CLONE")
+            sudo sysctl -w kernel.unprivileged_userns_clone=0 >/dev/null 2>&1 && HAVE_CLONE=yes || true
+          fi
           set +e
-          DISPLAY=:98 timeout 25 /opt/Majlis/majlis > /tmp/broken.log 2>&1
+          DISPLAY=:98 timeout 25 /opt/Majlis/majlis --disable-gpu > /tmp/broken.log 2>&1
           RC=$?
           set -e
           sudo chmod 4755 /opt/Majlis/chrome-sandbox
+          [ "$HAVE_CLONE" = yes ] && sudo sysctl -w kernel.unprivileged_userns_clone="$ORIG" >/dev/null 2>&1 || true
           echo "broken launch exit: $RC"
-          [ "$RC" -ne 0 ] || { echo "::error::the launch with chrome-sandbox at 0755 succeeded, so this proof cannot see the defect"; exit 1; }
-          grep -q "SUID sandbox helper" /tmp/broken.log || { echo "::error::the broken launch failed, but not with the SUID sandbox error:"; tail -5 /tmp/broken.log; exit 1; }
-          echo "PASS: with chrome-sandbox at 0755 the same launch fails with the SUID sandbox error"
-          DISPLAY=:98 /opt/Majlis/majlis > /tmp/fixed.log 2>&1 &
+          if grep -q "SUID sandbox helper" /tmp/broken.log; then
+            echo "PASS: with chrome-sandbox at 0755 and no user namespaces, the launch dies with the SUID sandbox error"
+          elif [ "$HAVE_CLONE" = yes ]; then
+            echo "::error::the planted defect did not reproduce even with unprivileged user namespaces switched off:"
+            tail -8 /tmp/broken.log
+            exit 1
+          else
+            echo "COULD-NOT-RUN: this kernel has no $CLONE switch, so unprivileged user namespaces could not be taken away and the planted defect cannot be reproduced here. The 4755 assertion above and the launch below still ran; this branch proves nothing either way."
+          fi
+
+          echo "the fixed mode must launch WITHOUT --no-sandbox and stay up"
+          DISPLAY=:98 /opt/Majlis/majlis --disable-gpu > /tmp/fixed.log 2>&1 &
           PID=$!
           sleep 15
           if kill -0 "$PID" 2>/dev/null; then
-            echo "PASS: with 4755 the app is still running 15s after launch"
+            echo "PASS: with 4755 the app is still running 15s after a launch that carries no --no-sandbox"
             kill "$PID" 2>/dev/null || true
           else
-            echo "::error::the app exited within 15s even with the correct sandbox mode:"
+            echo "::error::the app exited within 15s with the correct sandbox mode and no --no-sandbox:"
             tail -20 /tmp/fixed.log
             exit 1
           fi
