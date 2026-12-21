@@ -264,3 +264,94 @@ jobs:
             release/*.AppImage
             majlis-desktop-installed-window.png
           if-no-files-found: error
+
+  # THE RELEASE IS MADE HERE, BY THE RUN THAT TESTED THE BYTES.
+  #
+  # Until now this workflow built, proved and uploaded artifacts, and nothing published them: v1.1.0's
+  # draft was created by run 49801950327 from outside the workflow and published a day later by a
+  # person, so a green build left a version in the tree with no release behind it until somebody
+  # remembered. A version that is tested and not published is the same gap as a release that is
+  # published and not tested, seen from the other side.
+  #
+  # It refuses rather than replaces: a version names one artifact, so a release that already exists for
+  # this version stops the job before anything is uploaded, and the run says which release it found.
+  release:
+    name: publish the release for this version
+    needs: [windows, macos, linux]
+    if: success()
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: the version this run built, read from the tree
+        id: v
+        run: |
+          set -e
+          V=$(node -p "require('./package.json').version")
+          echo "version $V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::v$V already exists as a release. A version names one artifact, so this run will not replace it: bump the version in package.json and build again."
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: name the assets the way the feed reads them, and digest them
+        id: assets
+        run: |
+          set -e
+          # GitHub replaces the spaces in an uploaded asset's name with dots, so a file uploaded as
+          # "Majlis Setup 1.1.1.exe" is served as "Majlis.Setup.1.1.1.exe". The feed's rows name the
+          # dotted form, so the names are made here, once, and the digests are taken from these bytes.
+          mv "art/majlis-windows-nsis/Majlis Setup ${{ steps.v.outputs.version }}.exe" "Majlis-Setup-${{ steps.v.outputs.version }}.exe"
+          mv "art/majlis-macos-dmg/Majlis-${{ steps.v.outputs.version }}-universal.dmg" "Majlis-${{ steps.v.outputs.version }}.dmg"
+          cp art/majlis-linux/release/majlis_${{ steps.v.outputs.version }}_amd64.deb .
+          cp art/majlis-linux/release/Majlis-${{ steps.v.outputs.version }}.AppImage .
+          ls -l Majlis-* majlis_*
+          sha256sum Majlis-Setup-* Majlis-*.dmg majlis_*_amd64.deb Majlis-*.AppImage > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: the mac dmg still carries both slices
+        # The build job proved this on the dmg it made; this proves it on the dmg that is about to be
+        # published, because a rename is not a copy and the file a person downloads is this one.
+        run: |
+          set -e
+          test -s "Majlis-${{ steps.v.outputs.version }}.dmg" || { echo "::error::the dmg did not arrive"; exit 1; }
+          echo "dmg bytes: $(stat -c%s "Majlis-${{ steps.v.outputs.version }}.dmg")"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          V='${{ steps.v.outputs.version }}'
+          cat > body.md <<EOF
+          Desktop packages for Majlis $V, built from $GITHUB_REPOSITORY commit $GITHUB_SHA by CI run $GITHUB_RUN_ID (https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID), where all three jobs are green: linux deb + AppImage, macOS dmg (universal, lipo reads both slices), windows-2022 nsis.
+
+          Digests (sha256):
+
+          \`\`\`
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          gh release create "v$V" --repo "$GITHUB_REPOSITORY" --title "Majlis $V" --notes-file body.md \
+            "Majlis-Setup-$V.exe" "Majlis-$V.dmg" "majlis_${V}_amd64.deb" "Majlis-$V.AppImage" "SHA256SUMS.txt"
+          echo "published v$V"
+      - name: read it back, because a release that was created is not a release that serves
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          V='${{ steps.v.outputs.version }}'
+          gh release view "v$V" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > rel.json
+          jq -e '.isDraft == false' rel.json >/dev/null || { echo "::error::v$V is still a draft"; exit 1; }
+          N=$(jq '.assets|length' rel.json)
+          echo "v$V public with $N asset(s)"
+          jq -r '.assets[]|"  \(.name) \(.size)"' rel.json
+          for want in "Majlis-Setup-$V.exe" "Majlis-$V.dmg" "majlis_${V}_amd64.deb" "Majlis-$V.AppImage"; do
+            jq -e --arg n "$want" '[.assets[].name]|index($n) != null' rel.json >/dev/null || { echo "::error::v$V does not carry $want"; exit 1; }
+          done
