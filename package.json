@@ -20,7 +20,8 @@
       "preload.js",
       "offline.html",
       "splash.html",
-      "icon.png"
+      "icon.png",
+      "icon.ico"
     ],
     "directories": {
       "output": "release"
@@ -42,7 +43,7 @@
       "target": [
         "nsis"
       ],
-      "icon": "icon.png",
+      "icon": "icon.ico",
       "signAndEditExecutable": false
     },
     "nsis": {
